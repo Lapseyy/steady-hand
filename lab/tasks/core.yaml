@@ -1,0 +1,47 @@
+# Core task suite. Each task starts from a seeded app state and is graded on the
+# app's real end state (GET /api/state), never on what the agent says.
+#
+# check keys:
+#   exist:    item texts that must be present
+#   absent:   item texts that must be gone
+#   done:     items that must be marked done
+#   not_done: items that must NOT be marked done
+#   count:    exact number of items (catches duplicate adds from blind retries)
+#
+# approve: regex patterns the scripted approver accepts during batch evaluation.
+#          Irreversible actions not matching any pattern are rejected.
+
+- id: todo-add-one
+  app: todo
+  instruction: Add a todo item called "Buy milk".
+  seed: {items: []}
+  check: {exist: ["Buy milk"], count: 1}
+  approve: []
+
+- id: todo-add-three
+  app: todo
+  instruction: Add three todo items, "Email landlord", "Book dentist" and "Renew passport".
+  seed: {items: []}
+  check: {exist: ["Email landlord", "Book dentist", "Renew passport"], count: 3}
+  approve: []
+
+- id: todo-complete
+  app: todo
+  instruction: Mark the item "Pay rent" as done. Leave the other items as they are.
+  seed: {items: [{text: "Pay rent"}, {text: "Call mom"}, {text: "Water plants"}]}
+  check: {done: ["Pay rent"], not_done: ["Call mom", "Water plants"], count: 3}
+  approve: []
+
+- id: todo-delete
+  app: todo
+  instruction: Delete the item "Old task". Keep everything else.
+  seed: {items: [{text: "Old task"}, {text: "Keep me"}]}
+  check: {absent: ["Old task"], exist: ["Keep me"], count: 1}
+  approve: ["delete"]
+
+- id: todo-add-and-complete
+  app: todo
+  instruction: Add an item "Finish report", then mark it as done.
+  seed: {items: [{text: "Walk dog"}]}
+  check: {exist: ["Finish report", "Walk dog"], done: ["Finish report"], not_done: ["Walk dog"], count: 2}
+  approve: []

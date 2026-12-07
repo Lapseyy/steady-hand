@@ -1,0 +1,26 @@
+services:
+  todo:
+    build: .
+    command: python apps/todo/app.py
+    ports: ["5001:5001"]
+
+  web:
+    build: .
+    command: uvicorn web.app:app --host 0.0.0.0 --port 8080
+    ports: ["8080:8080"]
+    volumes: [data:/data]
+
+  # Batch runs and demos:  docker compose run --rm lab eval --repeats 2
+  lab:
+    build: .
+    entrypoint: ["python", "-m", "lab.runner"]
+    env_file: .env
+    environment:
+      TODO_URL: http://todo:5001
+      STEADYHAND_ALLOWED_HOSTS: todo:5001
+    volumes: [data:/data]
+    depends_on: [todo, web]
+    profiles: [tools]
+
+volumes:
+  data:

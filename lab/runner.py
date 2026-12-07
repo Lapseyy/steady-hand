@@ -1,0 +1,158 @@
+"""Runs tasks x conditions x repeats and records graded results.
+
+    python -m lab.runner eval --suite core --repeats 2
+    python -m lab.runner eval --conditions harness_faults raw_faults --tasks todo-delete
+    python -m lab.runner demo --task todo-delete          # real human approval in the web app
+    python -m lab.runner report                            # summary table from stored runs
+
+Every condition sees the same fault sequence for a given (task, repeat) because
+the fault seed is derived from them, so comparisons are paired.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+import yaml
+
+from agent.browser import BrowserTools
+from agent.planner import make_llm, run_task
+from agent.toolset import build_toolspecs, make_context_fn
+from harness.approvals import HumanApprover, ScriptedApprover
+from harness.executor import Executor
+from harness.faults import FaultConfig, FaultInjector
+from harness.policy import Policy
+from lab.grader import GRADERS
+from lab.stats import markdown_table, paired_diff, summarize
+from store.db import Store
+
+TASK_DIR = Path(__file__).parent / "tasks"
+APP_URLS = {"todo": os.environ.get("TODO_URL", "http://localhost:5001")}
+FAULT_RATE = float(os.environ.get("STEADYHAND_FAULT_RATE", "0.3"))
+
+
+@dataclass(frozen=True)
+class Condition:
+    name: str
+    faults: bool
+    harness: bool
+    self_correction: bool
+
+
+CONDITIONS = {
+    "baseline": Condition("baseline", faults=False, harness=True, self_correction=True),
+    "raw_faults": Condition("raw_faults", faults=True, harness=False, self_correction=True),
+    "harness_faults": Condition("harness_faults", faults=True, harness=True, self_correction=True),
+    "no_selfcorrect": Condition("no_selfcorrect", faults=True, harness=True, self_correction=False),
+}
+
+
+def load_suite(name: str) -> list[dict]:
+    return yaml.safe_load((TASK_DIR / f"{name}.yaml").read_text())
+
+
+def fault_seed(task_id: str, repeat: int) -> int:
+    return int(hashlib.sha256(f"{task_id}:{repeat}".encode()).hexdigest()[:8], 16)
+
+
+def allowed_hosts() -> set[str]:
+    env = os.environ.get("STEADYHAND_ALLOWED_HOSTS")
+    if env:
+        return {h.strip() for h in env.split(",") if h.strip()}
+    return {httpx.URL(u).netloc.decode() for u in APP_URLS.values()}
+
+
+def run_one(task: dict, cond: Condition, repeat: int, store: Store, llm, human: bool = False) -> dict:
+    base = APP_URLS[task["app"]]
+    httpx.post(f"{base}/api/reset", json=task.get("seed", {}), timeout=10).raise_for_status()
+
+    run_id = f"{task['id']}-{cond.name}-r{repeat}-{uuid.uuid4().hex[:6]}"
+    browser = BrowserTools()
+    faults = FaultInjector(FaultConfig(rate=FAULT_RATE if cond.faults else 0.0,
+                                       seed=fault_seed(task["id"], repeat)))
+    approver = (HumanApprover(store) if human
+                else ScriptedApprover(store, allow_patterns=task.get("approve", [])))
+    executor = Executor(
+        tools=build_toolspecs(browser), policy=Policy(allowed_hosts=allowed_hosts()),
+        store=store, approver=approver, run_id=run_id, faults=faults,
+        harness_on=cond.harness, context_fn=make_context_fn(browser),
+    )
+    store.upsert_run(run_id=run_id, task_id=task["id"], condition=cond.name,
+                     model=os.environ.get("STEADYHAND_MODEL", ""), ts_start=time.time())
+    try:
+        out = run_task(task["instruction"], base + "/", llm, executor,
+                       self_correction=cond.self_correction)
+        error = ""
+    except Exception as exc:  # noqa: BLE001 - an agent crash is a failed run, not a lab crash
+        out = {"claimed_success": False, "steps": executor.step, "plan_revisions": 0,
+               "tokens_in": 0, "tokens_out": 0, "summary": ""}
+        error = f"{type(exc).__name__}: {exc}"
+    finally:
+        executor._pool.submit(browser.close).result(timeout=10)
+        executor.close()
+
+    state = httpx.get(f"{base}/api/state", timeout=10).json()
+    grade = GRADERS[task["app"]](state, task["check"])
+    store.upsert_run(
+        run_id=run_id, ts_end=time.time(), claimed_success=int(out["claimed_success"]),
+        graded_success=int(grade.success), steps=out["steps"], plan_revisions=out["plan_revisions"],
+        tokens_in=out["tokens_in"], tokens_out=out["tokens_out"],
+        notes=json.dumps({"repeat": repeat, "failures": grade.failures, "summary": out["summary"],
+                          "faults_injected": len(faults.injected), "error": error}),
+    )
+    return {"run_id": run_id, "success": grade.success, "claimed": out["claimed_success"],
+            "failures": grade.failures, "faults": len(faults.injected), "error": error}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="lab.runner")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    ev = sub.add_parser("eval")
+    ev.add_argument("--suite", default="core")
+    ev.add_argument("--conditions", nargs="+", default=list(CONDITIONS))
+    ev.add_argument("--tasks", nargs="*")
+    ev.add_argument("--repeats", type=int, default=2)
+    demo = sub.add_parser("demo")
+    demo.add_argument("--suite", default="core")
+    demo.add_argument("--task", required=True)
+    demo.add_argument("--condition", default="harness_faults")
+    sub.add_parser("report")
+    args = ap.parse_args()
+
+    store = Store()
+    if args.cmd == "report":
+        runs = store.runs()
+        summary = summarize(runs)
+        print(markdown_table(summary))
+        if {"harness_faults", "raw_faults"} <= summary.keys():
+            print(json.dumps(paired_diff(runs, "harness_faults", "raw_faults")))
+        if {"harness_faults", "no_selfcorrect"} <= summary.keys():
+            print(json.dumps(paired_diff(runs, "harness_faults", "no_selfcorrect")))
+        return
+
+    llm = make_llm()
+    tasks = load_suite(args.suite)
+    if args.cmd == "demo":
+        task = next(t for t in tasks if t["id"] == args.task)
+        print(json.dumps(run_one(task, CONDITIONS[args.condition], 0, store, llm, human=True), indent=1))
+        return
+
+    if args.tasks:
+        tasks = [t for t in tasks if t["id"] in args.tasks]
+    for task in tasks:
+        for repeat in range(args.repeats):
+            for cname in args.conditions:
+                result = run_one(task, CONDITIONS[cname], repeat, store, llm)
+                print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()
