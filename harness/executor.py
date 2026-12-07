@@ -38,8 +38,10 @@ class ToolSpec:
     fn: Callable[..., Any]
     side_effect: bool = False
     validate: Callable[[Any], bool] | None = None
-    # verify(args) -> True if a side-effecting action already took effect
-    verify: Callable[[dict], bool] | None = None
+    # snapshot(args) -> state captured once before the first attempt (e.g. page text)
+    snapshot: Callable[[dict], Any] | None = None
+    # verify(args, snapshot) -> True (already took effect), False (did not), None (can't tell)
+    verify: Callable[[dict, Any], bool | None] | None = None
 
 
 @dataclass
@@ -71,6 +73,9 @@ class Executor:
     backoff_base_s: float = 0.25
     context_fn: Callable[[str, dict], dict] | None = None
     step: int = 0
+    # Actions a human already rejected in this run. Asking again would wear the human
+    # down until they approve just to stop the prompts, so repeats are refused in code.
+    _rejected: set[str] = field(default_factory=set, repr=False)
     # One worker thread: browser libraries (Playwright sync) must stay on one thread,
     # and a dedicated worker lets us enforce deadlines from the calling thread.
     _pool: ThreadPoolExecutor = field(
@@ -119,11 +124,19 @@ class Executor:
             return res
 
         # 2. human approval for irreversible actions (always on)
-        if decision.needs_approval and not self.approver.decide(self.run_id, tool, args, decision.reason):
-            res = ExecResult(False, error_class=ErrorClass.REJECTED.value,
-                             detail=f"human rejected: {decision.reason}")
-            self._trace(tool, args, None, res, started, faults_before, "rejected")
-            return res
+        if decision.needs_approval:
+            if decision.reason in self._rejected:
+                res = ExecResult(False, error_class=ErrorClass.REJECTED.value,
+                                 detail=f"already rejected by the human in this run, not asking again: "
+                                        f"{decision.reason}. Do not retry this action.")
+                self._trace(tool, args, None, res, started, faults_before, "rejected")
+                return res
+            if not self.approver.decide(self.run_id, tool, args, decision.reason):
+                self._rejected.add(decision.reason)
+                res = ExecResult(False, error_class=ErrorClass.REJECTED.value,
+                                 detail=f"human rejected: {decision.reason}. Do not retry this action.")
+                self._trace(tool, args, None, res, started, faults_before, "rejected")
+                return res
 
         res, key = (self._call_harnessed(spec, args) if self.harness_on
                     else (self._call_raw(spec, args), None))
@@ -146,6 +159,13 @@ class Executor:
             if cached is not None:
                 return ExecResult(True, result=cached, attempts=0, detail="idempotent replay"), key
 
+        before = None
+        if spec.side_effect and spec.snapshot is not None:
+            try:
+                before = self._run_on_worker(lambda: spec.snapshot(args), self.timeout_s)
+            except Exception:  # noqa: BLE001 - no snapshot means verification can't decide
+                before = None
+
         last_error: ErrorClass = ErrorClass.FATAL
         last_detail = ""
         attempts = 0
@@ -165,16 +185,23 @@ class Executor:
                 last_detail = str(exc)
 
             # Ambiguous failure on a side effect: did it happen anyway?
-            if (spec.side_effect and last_error == ErrorClass.TIMEOUT and spec.verify is not None):
-                try:
-                    took_effect = self._run_on_worker(lambda: spec.verify(args), self.timeout_s)
-                except Exception:  # noqa: BLE001 - verification failure means "unknown"
-                    took_effect = False
-                if took_effect:
+            if spec.side_effect and last_error == ErrorClass.TIMEOUT:
+                took_effect: bool | None = None
+                if spec.verify is not None:
+                    try:
+                        took_effect = self._run_on_worker(lambda: spec.verify(args, before), self.timeout_s)
+                    except Exception:  # noqa: BLE001 - verification failure means "unknown"
+                        took_effect = None
+                if took_effect is True:
                     result = {"ok": True, "verified_after": last_error.value}
                     self.store.idem_put(key, result)
                     return ExecResult(True, result=result, attempts=attempts,
                                       detail="verified after ambiguous failure"), key
+                if took_effect is None:
+                    # Never blind-retry a side effect we can't verify: hand it back.
+                    return ExecResult(False, error_class=last_error.value, attempts=attempts,
+                                      detail="action may or may not have happened; "
+                                             "read the page before trying again"), key
 
             if last_error not in RETRYABLE or attempt == self.max_retries:
                 break

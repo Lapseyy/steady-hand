@@ -34,12 +34,14 @@ class FakeApp:
         return {"url": f"http://{HOST}/", "title": "t", "text": f"{self.adds} items", "elements": []}
 
 
-def make(app: FakeApp, faults: FaultInjector | None = None, harness_on=True, labels=None, approve=()):
+def make(app: FakeApp, faults: FaultInjector | None = None, harness_on=True, labels=None, approve=(),
+         targets=None):
     store = Store(":memory:")
     specs = {
         "click": ToolSpec("click", app.click, side_effect=True,
                           validate=lambda r: isinstance(r, dict) and r.get("ok") is True,
-                          verify=lambda a: app.adds > 0),
+                          snapshot=lambda a: app.adds,
+                          verify=lambda a, before: (app.adds > before) if a.get("expect_text") else None),
         "read_page": ToolSpec("read_page", app.read_page,
                               validate=lambda r: isinstance(r, dict) and "elements" in r),
     }
@@ -49,7 +51,8 @@ def make(app: FakeApp, faults: FaultInjector | None = None, harness_on=True, lab
         faults=faults or FaultInjector(FaultConfig.off()), harness_on=harness_on,
         backoff_base_s=0.0, timeout_s=1.0,
         context_fn=lambda tool, args: {"current_url": f"http://{HOST}/",
-                                       "element_label": (labels or {}).get(args.get("element_id"), "Add")},
+                                       "element_label": (labels or {}).get(args.get("element_id"), "Add"),
+                                       "element_target": (targets or {}).get(args.get("element_id"), "")},
     )
     return ex, store
 
@@ -145,8 +148,16 @@ def test_irreversible_click_approved_when_expected():
 
 def test_destructive_target_caught_even_with_harmless_label():
     app = FakeApp()
-    ex, _ = make(app, labels={7: "Looks safe  delete 3"})
+    ex, _ = make(app, labels={7: "Looks safe"}, targets={7: "/delete/3"})
     assert ex.call("click", {"element_id": 7}).error_class == "rejected"
+
+
+def test_user_data_in_label_does_not_trigger_approval():
+    """'Mark done: Pay rent' contains 'pay', but the endpoint is /complete/1 (Dec 7 bug)."""
+    app = FakeApp()
+    ex, store = make(app, labels={7: "Mark done: Pay rent"}, targets={7: "/complete/1"})
+    assert ex.call("click", {"element_id": 7}).ok
+    assert store.query("SELECT * FROM approvals") == []
 
 
 def test_rate_limit():
@@ -173,3 +184,42 @@ def test_faults_are_reproducible():
     picks_a = [a._pick("click") for _ in range(50)]
     picks_b = [b._pick("click") for _ in range(50)]
     assert picks_a == picks_b and any(picks_a)
+
+
+def test_unverifiable_side_effect_is_not_retried():
+    """No expectation given: the harness can't tell if the click happened, so it hands
+    the ambiguity back to the planner instead of clicking again."""
+    app = FakeApp()
+    faults = FaultInjector(FaultConfig(rate=1.0, modes=("lost_ack",), seed=1))
+    ex, _ = make(app, faults=faults)
+    res = ex.call("click", {"element_id": 1})
+    assert not res.ok and res.error_class == "timeout" and "read the page" in res.detail
+    assert app.adds == 1  # clicked exactly once
+
+
+def test_click_took_effect_rules():
+    from agent.toolset import click_took_effect as t
+
+    # text that was already on the page does not prove anything (the Dec 7 bug)
+    assert t({"expect_text": "Keep me"}, "Old task Keep me", "Old task Keep me") is False
+    assert t({"expect_text": "Buy milk"}, "Keep me", "Keep me Buy milk") is True
+    # duplicates: one more occurrence counts as "happened"
+    assert t({"expect_text": "Buy milk"}, "Buy milk", "Buy milk Buy milk") is True
+    # deletes
+    assert t({"expect_gone_text": "Old task"}, "Old task Keep me", "Keep me") is True
+    assert t({"expect_gone_text": "Old task"}, "Old task Keep me", "Old task Keep me") is False
+    assert t({"expect_gone_text": "Nope"}, "Keep me", "Keep me") is None
+    # nothing to go on
+    assert t({}, "a", "b") is None
+    assert t({"expect_text": "x"}, None, "x") is None
+
+
+def test_rejected_action_is_not_asked_again():
+    """After a human says no, the same action is refused without a new prompt."""
+    app = FakeApp()
+    ex, store = make(app, labels={7: "Delete: Old task"}, targets={7: "/delete/1"})
+    first = ex.call("click", {"element_id": 7})
+    second = ex.call("click", {"element_id": 7, "expect_gone_text": "Old task"})
+    assert first.error_class == second.error_class == "rejected"
+    assert "already rejected" in second.detail and app.adds == 0
+    assert len(store.query("SELECT * FROM approvals")) == 1  # the human was asked once

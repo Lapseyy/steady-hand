@@ -2,12 +2,14 @@ services:
   todo:
     build: .
     command: python apps/todo/app.py
-    ports: ["5001:5001"]
+    environment:
+      TODO_HOST: 0.0.0.0
+    ports: ["127.0.0.1:5001:5001"]
 
   web:
     build: .
     command: uvicorn web.app:app --host 0.0.0.0 --port 8080
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:8080:8080"]
     volumes: [data:/data]
 
   # Batch runs and demos:  docker compose run --rm lab eval --repeats 2

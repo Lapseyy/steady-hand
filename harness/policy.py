@@ -19,7 +19,13 @@ from collections import deque
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
-# Button / link labels that mean "this changes something you can't take back".
+# Endpoints (form actions / link targets) that change something you can't take back.
+# The endpoint is defined by the app, so it's the primary signal.
+IRREVERSIBLE_TARGET = re.compile(
+    r"(delete|remove|destroy|order|checkout|purchase|buy|pay|transfer|send)", re.IGNORECASE)
+
+# Visible labels, used only when an element has no target. Labels often contain user
+# data ("Mark done: Pay rent"), which is why they are not the primary signal.
 IRREVERSIBLE_LABEL = re.compile(
     r"\b(delete|remove|place order|buy|purchase|pay|checkout|confirm|submit|send|transfer)\b",
     re.IGNORECASE,
@@ -76,8 +82,12 @@ class Policy:
             return Decision(False, reason="rate limit exceeded")
 
         if tool == "click":
-            label = str(context.get("element_label", "")) + " " + str(args.get("label", ""))
-            if IRREVERSIBLE_LABEL.search(label):
-                return Decision(True, needs_approval=True, reason=f"irreversible action: {label.strip()}")
+            label = str(context.get("element_label", "")).strip()
+            target = str(context.get("element_target", "")).strip()
+            risky = (IRREVERSIBLE_TARGET.search(target) if target
+                     else IRREVERSIBLE_LABEL.search(label))
+            if risky:
+                where = f" -> {target}" if target else ""
+                return Decision(True, needs_approval=True, reason=f"irreversible action: {label}{where}")
 
         return Decision(True)

@@ -93,6 +93,40 @@ def make_executor():
     return ex, store, page
 
 
+def test_fabricated_success_is_refused():
+    """Dec 7 eval: the model wrote tool calls as text, then claimed success. With the
+    harness on, the fake calls are flagged and an unsupported success claim is refused."""
+    ex, store, page = make_executor()
+    llm = ScriptedLLM([
+        AIMessage("plan"),
+        AIMessage("<function_calls><invoke name=\"click\"></invoke></function_calls> done!"),
+        call("finish", {"success": True, "summary": "added", "evidence": ["1 items"]}, 1),
+        call("finish", {"success": False, "summary": "could not"}, 2),
+    ])
+    out = run_task("add an item", "http://todo:5001/", llm, ex)
+    assert out["fabricated_calls"] == 1 and out["rejected_finishes"] == 1
+    assert out["claimed_success"] is False and page["n"] == 0
+    assert any("NOT executed" in str(m.content) for m in llm.seen[2])
+
+
+def test_success_with_real_evidence_is_accepted():
+    ex, _, page = make_executor()
+    llm = ScriptedLLM([
+        AIMessage("plan"),
+        call("click", {"element_id": 1, "expect_text": "1 items"}, 1),
+        call("finish", {"success": True, "summary": "ok", "evidence": ["1 items"]}, 2),
+    ])
+    out = run_task("add", "http://todo:5001/", llm, ex)
+    assert out["claimed_success"] and out["rejected_finishes"] == 0
+
+
+def test_raw_mode_has_no_evidence_gate():
+    ex, _, _ = make_executor()
+    ex.harness_on = False
+    llm = ScriptedLLM([AIMessage("plan"), call("finish", {"success": True, "summary": "trust me"}, 1)])
+    assert run_task("t", "http://todo:5001/", llm, ex)["claimed_success"]
+
+
 def test_planner_with_self_correction_runs_check():
     ex, store, page = make_executor()
     llm = ScriptedLLM([
@@ -100,12 +134,13 @@ def test_planner_with_self_correction_runs_check():
         call("goto", {"url": "http://todo:5001/"}, 1),
         call("click", {"element_id": 1, "expect_text": "1 items"}, 2),
         call("update_plan", {"plan": "verified; finish"}, 3),
-        call("finish", {"success": True, "summary": "added"}, 4),
+        call("finish", {"success": True, "summary": "added", "evidence": ["1 items"]}, 4),
     ])
     out = run_task("add an item", "http://todo:5001/", llm, ex, self_correction=True)
     assert out["claimed_success"] and out["plan_revisions"] == 1 and page["n"] == 1
     tools_called = [r["tool"] for r in store.traces("g")]
-    assert tools_called.count("read_page") == 2  # one check after goto, one after click
+    # one check after goto, one after click, one to verify the finish evidence
+    assert tools_called.count("read_page") == 3
     assert any("CHECK:" in str(m.content) for m in llm.seen[-1])
 
 
@@ -115,10 +150,11 @@ def test_planner_without_self_correction_skips_check():
         AIMessage("plan"),
         call("goto", {"url": "http://todo:5001/"}, 1),
         call("click", {"element_id": 1}, 2),
-        call("finish", {"success": True, "summary": "done"}, 3),
+        call("finish", {"success": True, "summary": "done", "evidence": ["1 items"]}, 3),
     ])
     run_task("add an item", "http://todo:5001/", llm, ex, self_correction=False)
-    assert [r["tool"] for r in store.traces("g")] == ["goto", "click"]
+    # no check steps; the only read is the harness verifying the finish evidence
+    assert [r["tool"] for r in store.traces("g")] == ["goto", "click", "read_page"]
 
 
 def test_planner_wraps_tool_output_as_untrusted():
@@ -135,3 +171,34 @@ def test_planner_step_limit():
     llm = ScriptedLLM([AIMessage("plan")] + [call("read_page", {}, i) for i in range(10)])
     out = run_task("t", "http://todo:5001/", llm, ex, max_steps=3)
     assert out["steps"] == 3 and not out["claimed_success"]
+
+
+def test_stats_skip_unfinished_and_demo_runs():
+    base = {"task_id": "t", "claimed_success": 1, "steps": 3, "tokens_in": 1, "tokens_out": 1,
+            "notes": '{"repeat": 0}'}
+    runs = [dict(base, condition="harness_faults", graded_success=1),
+            dict(base, condition="harness_faults", graded_success=None),
+            dict(base, condition="demo:harness_faults", graded_success=0)]
+    s = summarize(runs)
+    assert list(s) == ["harness_faults"] and s["harness_faults"]["n"] == 1
+
+
+def test_token_budget_stops_runaway():
+    ex, _, _ = make_executor()
+
+    def big(name, args, i):
+        m = call(name, args, i)
+        m.usage_metadata = {"input_tokens": 60_000, "output_tokens": 1_000, "total_tokens": 61_000}
+        return m
+
+    llm = ScriptedLLM([AIMessage("plan")] + [big("read_page", {}, i) for i in range(10)])
+    out = run_task("t", "http://todo:5001/", llm, ex, token_budget=100_000)
+    assert out["stop_reason"] == "token budget exceeded" and out["steps"] == 2
+
+
+def test_transcript_records_tool_calls_and_lengths():
+    from agent.planner import transcript
+    msgs = [AIMessage("x" * 9000, tool_calls=[{"name": "read_page", "args": {}, "id": "1"}])]
+    t = transcript(msgs)
+    assert t[0]["chars"] == 9000 and len(t[0]["content"]) == 4000
+    assert t[0]["tool_calls"][0]["name"] == "read_page"

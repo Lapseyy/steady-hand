@@ -24,7 +24,7 @@ import httpx
 import yaml
 
 from agent.browser import BrowserTools
-from agent.planner import make_llm, run_task
+from agent.planner import make_llm, run_task, transcript
 from agent.toolset import build_toolspecs, make_context_fn
 from harness.approvals import HumanApprover, ScriptedApprover
 from harness.executor import Executor
@@ -34,9 +34,25 @@ from lab.grader import GRADERS
 from lab.stats import markdown_table, paired_diff, summarize
 from store.db import Store
 
+def _load_dotenv(path: str = ".env") -> None:
+    """Load .env when running outside Docker (Compose passes env_file itself)."""
+    env = Path(path)
+    if not env.exists():
+        return
+    for line in env.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv()
+
 TASK_DIR = Path(__file__).parent / "tasks"
 APP_URLS = {"todo": os.environ.get("TODO_URL", "http://localhost:5001")}
 FAULT_RATE = float(os.environ.get("STEADYHAND_FAULT_RATE", "0.3"))
+TRANSCRIPT_DIR = Path(os.environ.get("STEADYHAND_TRANSCRIPTS", "data/transcripts"))
 
 
 @dataclass(frozen=True)
@@ -74,7 +90,8 @@ def run_one(task: dict, cond: Condition, repeat: int, store: Store, llm, human: 
     base = APP_URLS[task["app"]]
     httpx.post(f"{base}/api/reset", json=task.get("seed", {}), timeout=10).raise_for_status()
 
-    run_id = f"{task['id']}-{cond.name}-r{repeat}-{uuid.uuid4().hex[:6]}"
+    label = f"demo:{cond.name}" if human else cond.name  # demo runs stay out of the stats
+    run_id = f"{task['id']}-{label.replace(':', '-')}-r{repeat}-{uuid.uuid4().hex[:6]}"
     browser = BrowserTools()
     faults = FaultInjector(FaultConfig(rate=FAULT_RATE if cond.faults else 0.0,
                                        seed=fault_seed(task["id"], repeat)))
@@ -85,7 +102,7 @@ def run_one(task: dict, cond: Condition, repeat: int, store: Store, llm, human: 
         store=store, approver=approver, run_id=run_id, faults=faults,
         harness_on=cond.harness, context_fn=make_context_fn(browser),
     )
-    store.upsert_run(run_id=run_id, task_id=task["id"], condition=cond.name,
+    store.upsert_run(run_id=run_id, task_id=task["id"], condition=label,
                      model=os.environ.get("STEADYHAND_MODEL", ""), ts_start=time.time())
     try:
         out = run_task(task["instruction"], base + "/", llm, executor,
@@ -93,7 +110,8 @@ def run_one(task: dict, cond: Condition, repeat: int, store: Store, llm, human: 
         error = ""
     except Exception as exc:  # noqa: BLE001 - an agent crash is a failed run, not a lab crash
         out = {"claimed_success": False, "steps": executor.step, "plan_revisions": 0,
-               "tokens_in": 0, "tokens_out": 0, "summary": ""}
+               "tokens_in": 0, "tokens_out": 0, "summary": "", "stop_reason": "crashed",
+               "messages": []}
         error = f"{type(exc).__name__}: {exc}"
     finally:
         executor._pool.submit(browser.close).result(timeout=10)
@@ -101,11 +119,23 @@ def run_one(task: dict, cond: Condition, repeat: int, store: Store, llm, human: 
 
     state = httpx.get(f"{base}/api/state", timeout=10).json()
     grade = GRADERS[task["app"]](state, task["check"])
+
+    TRANSCRIPT_DIR.mkdir(parents=True, exist_ok=True)
+    (TRANSCRIPT_DIR / f"{run_id}.json").write_text(json.dumps({
+        "run_id": run_id, "task": task["id"], "condition": label,
+        "model": os.environ.get("STEADYHAND_MODEL", ""), "stop_reason": out["stop_reason"],
+        "graded_success": grade.success, "failures": grade.failures, "end_state": state,
+        "faults": faults.injected, "tool_calls": store.traces(run_id),
+        "messages": transcript(out["messages"]),
+    }, indent=1, default=str), encoding="utf-8")
     store.upsert_run(
         run_id=run_id, ts_end=time.time(), claimed_success=int(out["claimed_success"]),
         graded_success=int(grade.success), steps=out["steps"], plan_revisions=out["plan_revisions"],
         tokens_in=out["tokens_in"], tokens_out=out["tokens_out"],
         notes=json.dumps({"repeat": repeat, "failures": grade.failures, "summary": out["summary"],
+                          "stop_reason": out["stop_reason"],
+                          "fabricated_calls": out.get("fabricated_calls", 0),
+                          "rejected_finishes": out.get("rejected_finishes", 0),
                           "faults_injected": len(faults.injected), "error": error}),
     )
     return {"run_id": run_id, "success": grade.success, "claimed": out["claimed_success"],

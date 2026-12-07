@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-DEFAULT_DB_PATH = os.environ.get("STEADYHAND_DB", "/data/steadyhand.db")
+DEFAULT_DB_PATH = os.environ.get("STEADYHAND_DB", "data/steadyhand.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (

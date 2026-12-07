@@ -6,17 +6,37 @@ from agent.browser import BrowserTools, valid_ack, valid_page
 from harness.executor import ToolSpec
 
 
+def click_took_effect(args: dict, before: str | None, after: str) -> bool | None:
+    """Decide whether an ambiguous click already happened, by comparing the page
+    text from before the first attempt with the page now.
+
+    True  -> it happened; do not click again
+    False -> it did not happen; safe to retry
+    None  -> cannot tell; stop and let the planner re-read the page
+    """
+    if before is None:
+        return None
+    appear = str(args.get("expect_text", "")).strip()
+    gone = str(args.get("expect_gone_text", "")).strip()
+    if appear:
+        # count, not presence: the text may already be on the page before the click
+        return after.count(appear) > before.count(appear)
+    if gone:
+        if gone not in before:
+            return None  # expectation doesn't fit the page we started from
+        return after.count(gone) < before.count(gone)
+    return None
+
+
 def build_toolspecs(browser: BrowserTools) -> dict[str, ToolSpec]:
-    def verify_click(args: dict) -> bool:
-        # After an ambiguous click failure: if the expected text is now on the page,
-        # the click already took effect and must not be repeated.
-        expect = str(args.get("expect_text", "")).strip()
-        return bool(expect) and browser.page_contains(expect)
+    def verify_click(args: dict, before) -> bool | None:
+        return click_took_effect(args, before, browser.page_text())
 
     return {
         "goto": ToolSpec("goto", browser.goto, validate=valid_ack),
         "read_page": ToolSpec("read_page", browser.read_page, validate=valid_page),
-        "click": ToolSpec("click", browser.click, side_effect=True, validate=valid_ack, verify=verify_click),
+        "click": ToolSpec("click", browser.click, side_effect=True, validate=valid_ack,
+                          snapshot=lambda args: browser.page_text(), verify=verify_click),
         "fill": ToolSpec("fill", browser.fill, validate=valid_ack),
     }
 
@@ -28,6 +48,7 @@ def make_context_fn(browser: BrowserTools):
         ctx = {"current_url": browser.current_url()}
         if tool == "click":
             ctx["element_label"] = browser.element_label(args.get("element_id"))
+            ctx["element_target"] = browser.element_target(args.get("element_id"))
         return ctx
 
     return context

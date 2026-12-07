@@ -10,6 +10,7 @@ Items are never shown with untrusted HTML; text is escaped by Jinja.
 from __future__ import annotations
 
 import itertools
+import os
 import threading
 
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
@@ -96,4 +97,6 @@ def api_reset():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5001)
+    # Local runs listen on this machine only; Docker sets TODO_HOST=0.0.0.0
+    # so the other containers can reach it inside the Compose network.
+    app.run(host=os.environ.get("TODO_HOST", "127.0.0.1"), port=5001)

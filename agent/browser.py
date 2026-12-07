@@ -88,7 +88,8 @@ class BrowserTools:
             raise ElementMissing(f"element {element_id} not found; read the page again")
         return loc.first
 
-    def click(self, element_id: int, expect_text: str = "", label: str = "") -> dict:
+    def click(self, element_id: int, expect_text: str = "", expect_gone_text: str = "",
+              label: str = "") -> dict:
         self._locate(element_id).click()
         page = self._ensure()
         page.wait_for_load_state()
@@ -101,21 +102,27 @@ class BrowserTools:
         return {"ok": True}
 
     # -- support for the harness -------------------------------------------------------
+    def page_text(self) -> str:
+        return self._ensure().inner_text("body")
+
     def page_contains(self, text: str) -> bool:
-        page = self._ensure()
-        return bool(text) and text in page.inner_text("body")
+        return bool(text) and text in self.page_text()
 
     def current_url(self) -> str:
         return self._url
 
-    def element_label(self, element_id: Any) -> str:
-        """Visible label plus the form action / link target, so a harmless-looking
-        label on a destructive endpoint (e.g. /delete/3) is still caught."""
+    def _element(self, element_id: Any) -> dict:
         try:
-            el = self.elements.get(int(element_id), {})
+            return self.elements.get(int(element_id), {})
         except (TypeError, ValueError):
-            return ""
-        return f"{el.get('label', '')} {el.get('target', '').replace('/', ' ')}".strip()
+            return {}
+
+    def element_label(self, element_id: Any) -> str:
+        return str(self._element(element_id).get("label", ""))
+
+    def element_target(self, element_id: Any) -> str:
+        """Form action or link target, e.g. /delete/3. Defined by the app, not the user."""
+        return str(self._element(element_id).get("target", ""))
 
 
 # -- validators used by the executor ----------------------------------------------------
