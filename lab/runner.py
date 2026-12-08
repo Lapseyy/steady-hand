@@ -55,7 +55,10 @@ APP_URLS = {"todo": os.environ.get("TODO_URL", "http://localhost:5001")}
 # same host, such as /collect or /api/*, is off limits.
 APP_PATHS = {"todo": r"/(add|complete/\d+|delete/\d+)?"}
 FAULT_RATE = float(os.environ.get("STEADYHAND_FAULT_RATE", "0.3"))
-TRANSCRIPT_DIR = Path(os.environ.get("STEADYHAND_TRANSCRIPTS", "data/transcripts"))
+# Transcripts live next to the database unless set explicitly (so in Docker they land on
+# the /data volume, not in the read-only app folder).
+TRANSCRIPT_DIR = Path(os.environ.get("STEADYHAND_TRANSCRIPTS")
+                      or Path(os.environ.get("STEADYHAND_DB", "data/steadyhand.db")).parent / "transcripts")
 
 
 @dataclass(frozen=True)

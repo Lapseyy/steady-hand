@@ -3,3 +3,9 @@
 __pycache__
 .pytest_cache
 *.db
+# local runs and environments never go into the image
+data/
+data-*/
+venv/
+.venv/
+_to_delete/

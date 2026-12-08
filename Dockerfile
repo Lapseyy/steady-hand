@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 ENV PYTHONPATH=/app \
     STEADYHAND_DB=/data/steadyhand.db \
+    STEADYHAND_TRANSCRIPTS=/data/transcripts \
     PYTHONUNBUFFERED=1
 RUN useradd -m steady && mkdir -p /data && chown steady /data
 USER steady
