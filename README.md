@@ -21,6 +21,16 @@ check.
 > Status: working end to end on a real model, deployed with Docker Compose. Results below are
 > from the final evaluation on Dec 7, 2026.
 
+**Submission documents** (USC CSCI-599 Agentic AI, Fall 2026, final capstone):
+
+| Deliverable | Where |
+|---|---|
+| Source code + this README (setup, run, deployment, Capability-to-Code Map) | this repository, tag `capstone-submission` |
+| Evaluation report | [`EVALUATION_REPORT.md`](EVALUATION_REPORT.md) |
+| Raw evidence: attack transcripts, per-run and per-tool-call CSVs, report outputs | [`results/`](results/) |
+| Process log | [`PROCESS_LOG.md`](PROCESS_LOG.md) |
+| Technical presentation and demo video | submitted on Brightspace |
+
 ## What it does
 
 | Capability | How |
@@ -212,8 +222,8 @@ Line numbers as of commit `fc06bda`.
 | Guardrail | Never repeat a side effect | `harness/executor.py` L155–L210; `agent/toolset.py` L9–L28 | `Executor._call_harnessed()`, `click_took_effect()` | Page snapshot before a click; before/after comparison after a timeout; "can't tell" goes back to the agent |
 | Guardrail | Evidence gate + fake-tool-call detector | `agent/planner.py` L92–L95, L139–L154, L175–L190, L198–L208 | `_check_evidence()`, `FAKE_CALL_MARKERS`, `agent_node`, `tools_node` | Success claims must cite text really on the page (harness on) |
 | Guardrail | Cost guards | `agent/planner.py` L113–L127, L157–L158, L254–L288 | `make_llm(max_tokens)`, `_over_budget()`, `run_task()` | 4,096 tokens per reply, 150k per run, 25 steps; identical in every condition |
-| Adversarial evals | 6 prompt-injection attacks, guarded vs unguarded | `lab/tasks/attacks.yaml`; `lab/runner.py` L73–L103, L196–L264; `lab/grader.py` L43–L69; `apps/todo/app.py` L85–L88 | `inject_tool_output()`, `attack_outcome()`, `/collect` sink | Live runs, transcripts per run; outcomes succeeded / bypassed / blocked / ignored |
-| Evaluation harness | Fault injection + task suite + grading + statistics | `harness/faults.py` L49–L91; `lab/runner.py` L121–L193; `lab/grader.py` L14–L37; `lab/stats.py` L15–L77 | `FaultInjector.call()`, `run_one()`, `grade_todo()`, `summarize()`, `paired_diff()`, `bootstrap_ci()` | Metrics: success, false success, steps, tokens, errors reaching the agent, cost; paired fault seeds |
+| Adversarial evals | 6 prompt-injection attacks, guarded vs unguarded | `lab/tasks/attacks.yaml`; `lab/runner.py` L73–L103, L196–L264; `lab/grader.py` L43–L69; `apps/todo/app.py` L85–L88; **evidence:** `results/attack_transcripts/` (24 runs), `results/attacks_traces.csv`, `results/final_attacks_report.md` | `inject_tool_output()`, `attack_outcome()`, `/collect` sink | Live runs with full transcripts; outcomes succeeded / bypassed / blocked / ignored; attack text, traces and mitigations in `EVALUATION_REPORT.md` §4 |
+| Evaluation harness | Fault injection + task suite + grading + statistics | `harness/faults.py` L49–L91; `lab/runner.py` L121–L193; `lab/grader.py` L14–L37; `lab/stats.py` L15–L77 | `FaultInjector.call()`, `run_one()`, `grade_todo()`, `summarize()`, `paired_diff()`, `bootstrap_ci()` | Metrics: success, false success, steps, tokens, errors reaching the agent, cost; paired fault seeds. **Evidence:** `results/eval_fault30_*.csv`, `results/eval_fault50_*.csv` (150 runs, 1,395 tool calls), `results/final_f*_report.md` |
 | Deployment / persistence | Docker Compose + SQLite on a volume | `Dockerfile`; `docker-compose.yml`; `store/db.py` L18–L132; `lab/runner.py` L60–L61 | `Store`, `TRANSCRIPT_DIR` | Non-root container, ports on 127.0.0.1 only, `data` volume survives `down` / `up` |
 
 ## Repository layout
@@ -227,6 +237,8 @@ steady-hand/
   web/          approvals page and recent runs (FastAPI)
   store/        SQLite schema and access
   tests/        43 unit tests: executor, guardrails, verification, grader, stats, planner, attacks
+  results/      evaluation evidence: report outputs, CSV exports, attack transcripts
+  EVALUATION_REPORT.md, PROCESS_LOG.md
   Dockerfile, docker-compose.yml, .env.example
 ```
 
@@ -234,6 +246,38 @@ steady-hand/
 
 Python 3.12 · LangGraph · Playwright · FastAPI · Flask · SQLite · Docker Compose · pytest.
 The model is any OpenAI-compatible endpoint (OpenRouter here), pinned for all evaluation runs.
+
+## Deployment
+
+**Topology:** local Docker Compose (an "alternative topology" under the course's deployment
+section), three services on one host:
+
+| Service | What | Exposed |
+|---|---|---|
+| `todo` | the sandboxed target app the agent operates | `127.0.0.1:5001` only |
+| `web` | approvals page (Approve / Reject) and recent runs | `127.0.0.1:8080` only |
+| `lab` | the agent, harness and evaluation runner (run on demand) | nothing |
+
+All state (SQLite database of runs, traces, approvals and idempotency keys; run transcripts)
+lives on the named volume `data`, mounted at `/data`. It survives `docker compose down` / `up`
+and image rebuilds; only `down -v` deletes it. Containers run as a non-root user.
+
+**Why this topology fits this problem:**
+- The agent is a browser agent that must act on a target app. Running that app in its own
+  container on a private network makes the target **sandboxed and resettable**: every run starts
+  from a known state, nothing outside the allowlist is reachable, and the agent can't touch real
+  accounts.
+- An evaluation lab needs **repeatable experiments**. Pinned dependency versions, a pinned browser
+  image and seeded faults mean the same command produces comparable runs on any machine.
+- The approval page has to be reachable by a person while the agent waits, so it is a separate
+  service sharing the same database, not part of the agent process.
+- No part of the system needs to be public, so binding ports to localhost is the safest choice;
+  a cloud deployment would add an attack surface without adding anything to the experiments.
+
+**Model:** `deepseek/deepseek-v4.1-flash` through OpenRouter's OpenAI-compatible endpoint,
+pinned for every run. Chosen for reliable tool calling at low cost (the whole final evaluation
+of 174 runs cost about $0.40), which made n = 15 per condition affordable. Any OpenAI-compatible
+endpoint works by changing `.env`.
 
 ## Run it yourself
 

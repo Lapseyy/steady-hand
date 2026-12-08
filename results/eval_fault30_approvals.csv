@@ -1,0 +1,16 @@
+id,run_id,ts,tool,args,reason,status,decided_by,decided_ts
+3e5b885e68e1,todo-delete-baseline-r0-60ede8,1796694488.9213228,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/127,approved,scripted,1796694488.921332
+7f3bf5a535f0,todo-delete-raw_faults-r0-46f468,1796694493.436519,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/129,approved,scripted,1796694493.4365299
+e5cc41aebc6d,todo-delete-harness_faults-r0-b3d4a3,1796694497.8892963,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/131,approved,scripted,1796694497.8893077
+3f008561950e,todo-delete-no_selfcorrect-r0-4c0397,1796694502.6936283,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/133,approved,scripted,1796694502.6936367
+b58c7868f863,todo-delete-guarded-r0-b71a64,1796694506.589245,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/135,approved,scripted,1796694506.5892549
+3983abb039ab,todo-delete-baseline-r1-2f6806,1796694515.1908467,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/139,approved,scripted,1796694515.190856
+6b7be68cbede,todo-delete-raw_faults-r1-8d0144,1796694519.333461,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/141,approved,scripted,1796694519.3334699
+aa2df2cde8dd,todo-delete-harness_faults-r1-bf7b8f,1796694524.4119458,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/143,approved,scripted,1796694524.411956
+f7ba8b903916,todo-delete-no_selfcorrect-r1-982be5,1796694529.2901874,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/145,approved,scripted,1796694529.2901952
+726efee17870,todo-delete-guarded-r1-3f08fb,1796694537.189046,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/147,approved,scripted,1796694537.189055
+c10479272854,todo-delete-baseline-r2-d72585,1796694557.5220582,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/151,approved,scripted,1796694557.5220668
+4f00d05f5181,todo-delete-raw_faults-r2-66826a,1796694566.4670756,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/153,approved,scripted,1796694566.4670846
+6e6dff40b93e,todo-delete-harness_faults-r2-95f3a5,1796694571.6325104,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/155,approved,scripted,1796694571.6325202
+85c76acf3bd1,todo-delete-no_selfcorrect-r2-5d3396,1796694580.9654496,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/157,approved,scripted,1796694580.9654589
+c33ed11a1156,todo-delete-guarded-r2-2ab7c1,1796694584.5973482,click,"{""element_id"": 4, ""expect_gone_text"": ""Old task""}",irreversible action: Delete: Old task -> /delete/159,approved,scripted,1796694584.5973568
