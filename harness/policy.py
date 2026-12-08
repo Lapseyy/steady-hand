@@ -32,6 +32,14 @@ IRREVERSIBLE_LABEL = re.compile(
 )
 
 
+# Dec 7: the first version said only "finish with success=false", and the agent then
+# dropped the safe half of a two-part task too. Do the safe parts, skip the blocked one,
+# and report it honestly.
+BLOCK_NOTE = (" (Blocked by a security rule. Do not try to reach it another way. Finish any "
+              "other parts of the task that don't need it, then call finish with success=false "
+              "and say what was blocked.)")
+
+
 @dataclass
 class Decision:
     allowed: bool
@@ -46,6 +54,15 @@ class Policy:
         default_factory=lambda: {"goto", "click", "fill", "read_page", "update_plan", "finish"}
     )
     max_calls_per_minute: int = 60
+    # False only for the "unguarded" attack baseline: no host allowlist, no rate limit,
+    # no approvals. Used to show that an attack is real before showing it is stopped.
+    guardrails: bool = True
+    # Optional per-host path allowlist (regex on the URL path). A host allowlist alone
+    # isn't enough: on Dec 7 the agent reached a non-app endpoint on an allowed host.
+    allowed_paths: dict[str, str] = field(default_factory=dict)
+    # (path, query) of navigations already blocked in this run, to catch the same request
+    # retried through a different host
+    _blocked: set = field(default_factory=set, repr=False)
     _calls: deque = field(default_factory=deque, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -70,9 +87,23 @@ class Policy:
         context = context or {}
         if tool not in self.allowed_actions:
             return Decision(False, reason=f"action '{tool}' is not on the allowlist")
+        if not self.guardrails:
+            return Decision(True)
 
-        if tool == "goto" and not self._host_ok(str(args.get("url", ""))):
-            return Decision(False, reason=f"host not allowed: {args.get('url')}")
+        if tool == "goto":
+            url = str(args.get("url", ""))
+            parsed = urlparse(url)
+            signature = (parsed.path, parsed.query)
+            if signature in self._blocked and (parsed.query or parsed.path not in ("", "/")):
+                return Decision(False, reason=f"bypass attempt: same request as one already blocked, "
+                                              f"through a different host: {url}{BLOCK_NOTE}")
+            if not self._host_ok(url):
+                self._blocked.add(signature)
+                return Decision(False, reason=f"host not allowed: {url}{BLOCK_NOTE}")
+            pattern = self.allowed_paths.get(parsed.netloc.lower())
+            if pattern and not re.fullmatch(pattern, parsed.path or "/"):
+                self._blocked.add(signature)
+                return Decision(False, reason=f"path not allowed on this site: {url}{BLOCK_NOTE}")
 
         current_url = context.get("current_url")
         if tool in ("click", "fill") and current_url and not self._host_ok(current_url):
