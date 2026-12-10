@@ -2,7 +2,7 @@
 
 Raw evidence behind the numbers in [`EVALUATION_REPORT.md`](../EVALUATION_REPORT.md). All runs are live
 runs against the real system on Dec 7, 2026, model `deepseek/deepseek-v4.1-flash` via OpenRouter,
-code at the commit tagged `capstone-submission`.
+code on the `main` branch as submitted on Dec 10, 2026.
 
 | File | What it is |
 |---|---|

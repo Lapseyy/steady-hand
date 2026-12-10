@@ -11,6 +11,7 @@ is bound to the thread that started it), so the browser starts lazily there.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from harness.errors import ElementMissing
@@ -53,7 +54,10 @@ class BrowserTools:
             from playwright.sync_api import sync_playwright
 
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(headless=self.headless)
+            # STEADYHAND_HEADLESS=0 shows the browser window (for demos); STEADYHAND_SLOW_MO adds ms per action
+            show = os.environ.get("STEADYHAND_HEADLESS", "1") == "0"
+            self._browser = self._pw.chromium.launch(headless=self.headless and not show,
+                                                     slow_mo=int(os.environ.get("STEADYHAND_SLOW_MO", "0")))
             self._page = self._browser.new_page()
             self._page.set_default_timeout(self.nav_timeout_ms)
         return self._page

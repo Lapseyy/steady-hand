@@ -25,7 +25,7 @@ check.
 
 | Deliverable | Where |
 |---|---|
-| Source code + this README (setup, run, deployment, Capability-to-Code Map) | this repository, tag `capstone-submission` |
+| Source code + this README (setup, run, deployment, Capability-to-Code Map) | this repository (github.com/Lapseyy/steady-hand), `main` branch |
 | Evaluation report | [`EVALUATION_REPORT.md`](EVALUATION_REPORT.md) |
 | Raw evidence: attack transcripts, per-run and per-tool-call CSVs, report outputs | [`results/`](results/) |
 | Process log | [`PROCESS_LOG.md`](PROCESS_LOG.md) |
@@ -211,11 +211,11 @@ server as the app.
 
 ## Capability-to-Code Map
 
-Line numbers as of commit `fc06bda`.
+Line numbers as of the submitted `main` branch (Dec 10, 2026).
 
 | Category | Feature / guardrail / eval | Source file(s) & lines | Key class / function | Notes |
 |---|---|---|---|---|
-| Advanced feature | **Computer use** (browser automation) | `agent/browser.py` L18–L36, L39–L125; `agent/toolset.py` L31–L41 | `BrowserTools.goto/read_page/click/fill`, `TAG_SCRIPT`, `build_toolspecs()` | Real Chromium via Playwright; agent sees numbered elements, never raw HTML; every call goes through the executor |
+| Advanced feature | **Computer use** (browser automation) | `agent/browser.py` L19–L37, L40–L129; `agent/toolset.py` L31–L41 | `BrowserTools.goto/read_page/click/fill`, `TAG_SCRIPT`, `build_toolspecs()` | Real Chromium via Playwright; agent sees numbered elements, never raw HTML; every call goes through the executor |
 | Advanced feature | **Multi-step planning with self-correction** | `agent/planner.py` L161–L251 (plan L165–L173, check L221–L226, update_plan L209–L213), L53–L56 | `build_graph()`, `check_node`, `SYSTEM_CHECK` | Plan → act → check real page → revise; ablation via `Condition.self_correction` in `lab/runner.py` L65–L82 |
 | Advanced feature | **Human-in-the-loop approvals** | `harness/policy.py` L24–L32, L115–L122; `harness/executor.py` L126–L139; `harness/approvals.py` L26–L48; `web/app.py` L40–L72 | `Policy.check()`, `Executor.call()`, `HumanApprover.decide()`, `decide()` route | Irreversibility from the endpoint (`/delete/N`); Approve/Reject in a web page; rejected actions refused for the rest of the run |
 | Guardrail | Action, site and path allowlists; bypass detection; rate limit | `harness/policy.py` L51–L67, L76–L84, L86–L113 | `Policy.check()`, `Policy._rate_ok()`, `BLOCK_NOTE` | Code-level; same (path, query) retried through another host is blocked as a bypass attempt |
@@ -303,6 +303,9 @@ uvicorn web.app:app --port 8080            # terminal 2
 python -m lab.runner attacks --repeats 2   # terminal 3
 python -m lab.runner attacks-report
 ```
+
+To watch the agent drive the browser in a local run, set `STEADYHAND_HEADLESS=0` (and optionally
+`STEADYHAND_SLOW_MO=400` to slow each action down). Docker runs stay headless.
 
 Credentials are never committed. All apps run locally with synthetic data.
 
